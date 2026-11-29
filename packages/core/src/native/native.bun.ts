@@ -13,6 +13,12 @@ import {
   type NativeFindInput,
   type NativeGrepInput,
   type NativeGrepMatch,
+  type NativeModelsProviderRoutes,
+  type NativeModelsProviderSummary,
+  type NativeModelsRawEntry,
+  type NativeModelsRawProvider,
+  type NativeModelsStore,
+  type NativeModelsStoreStats,
 } from "./index.js"
 
 const encoder = new TextEncoder()
@@ -60,6 +66,22 @@ function loadSymbols() {
         returns: FFIType.u32,
       },
       opencode_index_stats: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
+      opencode_models_open_file: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
+      opencode_models_open_json: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
+      opencode_models_close: { args: [FFIType.u64], returns: FFIType.void },
+      opencode_models_list_providers: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
+      opencode_models_get_model: {
+        args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
+        returns: FFIType.u32,
+      },
+      opencode_models_get_provider: {
+        args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
+        returns: FFIType.u32,
+      },
+      opencode_models_get_provider_routes: {
+        args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
+        returns: FFIType.u32,
+      },
     }).symbols
   } catch {
     return undefined
@@ -178,6 +200,23 @@ export const native: NativeBackend = {
       },
     }
   },
+  openModelsFile: (filePath) => {
+    const s = requireSymbols()
+    const arg = encodeArg(filePath)
+    const opened = callOutJson<{ id: string; stats: NativeModelsStoreStats }>(s, (out) =>
+      s.opencode_models_open_file(arg.address, arg.len, out),
+    )
+    return wrapModelsStore(s, opened)
+  },
+
+  openModelsJson: (json) => {
+    const s = requireSymbols()
+    const arg = encodeArg(json)
+    const opened = callOutJson<{ id: string; stats: NativeModelsStoreStats }>(s, (out) =>
+      s.opencode_models_open_json(arg.address, arg.len, out),
+    )
+    return wrapModelsStore(s, opened)
+  },
   countPatch: (patch) => {
     const s = requireSymbols()
     const p = encodeArg(patch)
@@ -206,4 +245,53 @@ export const native: NativeBackend = {
     }
     return callOutJson<NativeProcessMemoryInfo>(s, (out) => s.opencode_process_memory_info(out))
   },
+}
+
+function wrapModelsStore(s: Symbols, opened: { id: string; stats: NativeModelsStoreStats }): NativeModelsStore {
+  let handle: bigint | null = BigInt(opened.id)
+  const check = () => {
+    if (handle === null || handle === 0n) throw new NativeError(1, "ModelsStore already destroyed")
+    return handle
+  }
+  return {
+    stats: () => opened.stats,
+    listProviders: () => {
+      const h = check()
+      return callOutJson<NativeModelsProviderSummary[]>(s, (out) => s.opencode_models_list_providers(h, out))
+    },
+    getModel: (providerId, modelId) => {
+      const h = check()
+      const p = encodeArg(providerId)
+      const m = encodeArg(modelId)
+      return (
+        callOutJson<NativeModelsRawEntry | null>(s, (out) =>
+          s.opencode_models_get_model(h, p.address, p.len, m.address, m.len, out),
+        ) ?? undefined
+      )
+    },
+    getProvider: (providerId) => {
+      const h = check()
+      const p = encodeArg(providerId)
+      return (
+        callOutJson<NativeModelsRawProvider | null>(s, (out) =>
+          s.opencode_models_get_provider(h, p.address, p.len, out),
+        ) ?? undefined
+      )
+    },
+    getProviderRoutes: (providerId) => {
+      const h = check()
+      const p = encodeArg(providerId)
+      return (
+        callOutJson<NativeModelsProviderRoutes | null>(s, (out) =>
+          s.opencode_models_get_provider_routes(h, p.address, p.len, out),
+        ) ?? undefined
+      )
+    },
+    destroy: () => {
+      if (handle !== null && handle !== 0n) {
+        s.opencode_models_close(handle)
+        handle = null
+      }
+    },
+  }
 }

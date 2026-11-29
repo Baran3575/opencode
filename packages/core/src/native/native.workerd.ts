@@ -11,6 +11,8 @@ export const native: NativeBackend = {
   scanGrep: fail,
   skillScan: fail,
   createFileIndex: fail,
+  openModelsFile: fail,
+  openModelsJson: fail,
   countPatch: fail,
   alignLines: fail,
   memoryTrim: () => false,

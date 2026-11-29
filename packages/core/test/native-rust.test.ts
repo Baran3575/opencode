@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { Context, Effect, Exit, Layer, Scope } from "effect"
 import { native } from "#native"
 import { Environment } from "@opencode/core/environment/index"
@@ -10,6 +11,7 @@ import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { location } from "./fixture/location"
 import { tmpdir } from "./fixture/tmpdir"
+import { ModelsDev } from "@opencode/core/models-dev"
 import { VcsPatch } from "@opencode/core/vcs/patch"
 
 describe("Rust native optimization layer", () => {
@@ -79,6 +81,32 @@ describe("Rust native optimization layer", () => {
     expect(found.map((e) => e.path)).toContain(RelativePath.make("src/alpha-beta.ts"))
     expect(found.every((e) => !e.path.startsWith("ignored_dir/"))).toBe(true)
     await Effect.runPromise(Scope.close(scope, Exit.void))
+  })
+
+  test("ModelsDev Rust Arena openCatalogFile + getProviderModel matches decodeSnapshot without JS heap bloat", async () => {
+    const snapshotPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/models-dev/snapshot.txt")
+    const store = await Effect.runPromise(ModelsDev.openCatalogFile(snapshotPath))
+    try {
+      const stats = store.stats()
+      expect(stats.providers).toBeGreaterThan(300)
+      expect(stats.models).toBeGreaterThan(9_000)
+
+      const decoded = await Effect.runPromise(ModelsDev.decodeSnapshotFile(snapshotPath))
+      const anthropicFull = decoded.find((p) => p.info.id === "anthropic")!
+      const expectedClaude = anthropicFull.models.find((m) => m.id === "claude-opus-4-8")!
+      const actualClaude = ModelsDev.getProviderModel(store, "anthropic", "claude-opus-4-8")
+      expect(actualClaude).toEqual(expectedClaude)
+
+      const openaiFull = decoded.find((p) => p.info.id === "openai")!
+      const expectedGpt = openaiFull.models.find((m) => m.id === "gpt-5.1")!
+      expect(store.getProviderModel("openai", "gpt-5.1")).toEqual(expectedGpt)
+
+      expect(store.getProvider("anthropic")).toEqual(anthropicFull)
+      expect(store.getProviderModel("nonexistent-provider", "nope")).toBeUndefined()
+      expect(store.getProviderModel("anthropic", "nonexistent-model")).toBeUndefined()
+    } finally {
+      store.destroy()
+    }
   })
 
   test("VcsPatch.countPatch matches JS baseline on multi-KB unified diffs", () => {

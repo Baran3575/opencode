@@ -1,16 +1,18 @@
 pub mod diff_ops;
 pub mod ffi;
 pub mod file_index;
+pub mod models_store;
 pub mod scanner;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use ffi::{FfiBuf, read_str};
+use ffi::{FfiBuf, memory_trim, read_str};
 
 use scanner::{FindFilesInput, GrepInput, find_files, grep_files, skill_scan};
 use file_index::FileIndex;
+use models_store::{ModelsStore, OpenError};
 use scanner::{STATUS_ERROR, STATUS_OK};
 
 static NEXT_INDEX_ID: AtomicU64 = AtomicU64::new(1);
@@ -18,6 +20,13 @@ static INDEX_TABLE: LazyLock<Mutex<HashMap<u64, Arc<FileIndex>>>> = LazyLock::ne
 
 fn get_index(id: u64) -> Option<Arc<FileIndex>> {
     INDEX_TABLE.lock().ok()?.get(&id).cloned()
+}
+
+static NEXT_MODELS_ID: AtomicU64 = AtomicU64::new(1);
+static MODELS_TABLE: LazyLock<Mutex<HashMap<u64, Arc<ModelsStore>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn get_models_store(id: u64) -> Option<Arc<ModelsStore>> {
+    MODELS_TABLE.lock().ok()?.get(&id).cloned()
 }
 
 #[unsafe(no_mangle)]
@@ -266,4 +275,147 @@ pub unsafe extern "C" fn opencode_diff_align_lines(
     };
     let aligned = diff_ops::align_lines(&input.before, &input.after);
     unsafe { FfiBuf::write_json(out, &aligned, STATUS_OK) }
+}
+
+// ============================================================================
+// Models.dev Compact Arena Store (RAM-optimized On-Demand Provider/Model Lookup)
+// ============================================================================
+
+#[derive(serde::Serialize)]
+struct OpenedModelsStore {
+    id: String,
+    stats: models_store::ModelsStoreStats,
+}
+
+fn insert_models_store(store: ModelsStore) -> OpenedModelsStore {
+    let stats = store.stats();
+    let id = NEXT_MODELS_ID.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut table) = MODELS_TABLE.lock() {
+        table.insert(id, Arc::new(store));
+    }
+    OpenedModelsStore {
+        id: id.to_string(),
+        stats,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_models_open_file(
+    path_ptr: *const u8,
+    path_len: usize,
+    out: *mut FfiBuf,
+) -> u32 {
+    let path = match unsafe { read_str(path_ptr, path_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    match ModelsStore::open_file(path) {
+        Ok(store) => {
+            let opened = insert_models_store(store);
+            unsafe { FfiBuf::write_json(out, &opened, STATUS_OK) }
+        }
+        Err(OpenError::Io(e) | OpenError::Json(e)) => unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_models_open_json(
+    json_ptr: *const u8,
+    json_len: usize,
+    out: *mut FfiBuf,
+) -> u32 {
+    let raw = match unsafe { read_str(json_ptr, json_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    match ModelsStore::from_bytes(raw.as_bytes()) {
+        Ok(store) => {
+            let opened = insert_models_store(store);
+            unsafe { FfiBuf::write_json(out, &opened, STATUS_OK) }
+        }
+        Err(OpenError::Io(e) | OpenError::Json(e)) => unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn opencode_models_close(id: u64) {
+    if let Ok(mut table) = MODELS_TABLE.lock() {
+        table.remove(&id);
+    }
+    memory_trim();
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_models_list_providers(id: u64, out: *mut FfiBuf) -> u32 {
+    let Some(store) = get_models_store(id) else {
+        return unsafe { FfiBuf::write_string(out, "invalid models store handle".to_owned(), STATUS_ERROR) };
+    };
+    let providers = store.list_providers();
+    unsafe { FfiBuf::write_json(out, &providers, STATUS_OK) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_models_get_model(
+    id: u64,
+    provider_ptr: *const u8,
+    provider_len: usize,
+    model_ptr: *const u8,
+    model_len: usize,
+    out: *mut FfiBuf,
+) -> u32 {
+    let Some(store) = get_models_store(id) else {
+        return unsafe { FfiBuf::write_string(out, "invalid models store handle".to_owned(), STATUS_ERROR) };
+    };
+    let provider_id = match unsafe { read_str(provider_ptr, provider_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    let model_id = match unsafe { read_str(model_ptr, model_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    match store.get_model_json(provider_id, model_id) {
+        Some(bytes) => unsafe { FfiBuf::write_vec(out, bytes, STATUS_OK) },
+        None => unsafe { FfiBuf::write_vec(out, b"null".to_vec(), STATUS_OK) },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_models_get_provider(
+    id: u64,
+    provider_ptr: *const u8,
+    provider_len: usize,
+    out: *mut FfiBuf,
+) -> u32 {
+    let Some(store) = get_models_store(id) else {
+        return unsafe { FfiBuf::write_string(out, "invalid models store handle".to_owned(), STATUS_ERROR) };
+    };
+    let provider_id = match unsafe { read_str(provider_ptr, provider_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    match store.get_provider_json(provider_id) {
+        Some(bytes) => unsafe { FfiBuf::write_vec(out, bytes, STATUS_OK) },
+        None => unsafe { FfiBuf::write_vec(out, b"null".to_vec(), STATUS_OK) },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_models_get_provider_routes(
+    id: u64,
+    provider_ptr: *const u8,
+    provider_len: usize,
+    out: *mut FfiBuf,
+) -> u32 {
+    let Some(store) = get_models_store(id) else {
+        return unsafe { FfiBuf::write_string(out, "invalid models store handle".to_owned(), STATUS_ERROR) };
+    };
+    let provider_id = match unsafe { read_str(provider_ptr, provider_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    match store.get_provider_routes_json(provider_id) {
+        Some(bytes) => unsafe { FfiBuf::write_vec(out, bytes, STATUS_OK) },
+        None => unsafe { FfiBuf::write_vec(out, b"null".to_vec(), STATUS_OK) },
+    }
 }

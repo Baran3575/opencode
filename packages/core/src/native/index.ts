@@ -58,6 +58,59 @@ export interface NativeFileIndex {
   destroy(): void
 }
 
+export interface NativeModelsStoreStats {
+  readonly providers: number
+  readonly models: number
+  readonly arena_bytes: number
+  readonly metadata_bytes: number
+  readonly is_v1: boolean
+}
+
+export interface NativeModelsProviderSummary {
+  readonly key: string
+  readonly id: string
+  readonly name: string
+  readonly env: string[]
+  readonly model_count: number
+}
+
+export interface NativeModelsRawEntry {
+  readonly provider: {
+    readonly id: string
+    readonly name: string
+    readonly env: string[]
+  }
+  readonly model: unknown
+}
+
+export interface NativeModelsRawProvider {
+  readonly id: string
+  readonly name: string
+  readonly env: string[]
+  readonly models: Record<string, unknown>
+}
+
+export interface NativeModelsProviderRoutes {
+  readonly id: string
+  readonly name: string
+  readonly env: string[]
+  readonly models: Array<{
+    readonly id: string | null
+    readonly type: string | null
+    readonly recommended_api?: unknown
+    readonly api: Record<string, unknown>
+  }>
+}
+
+export interface NativeModelsStore {
+  stats(): NativeModelsStoreStats
+  listProviders(): NativeModelsProviderSummary[]
+  getModel(providerId: string, modelId: string): NativeModelsRawEntry | undefined
+  getProvider(providerId: string): NativeModelsRawProvider | undefined
+  getProviderRoutes(providerId: string): NativeModelsProviderRoutes | undefined
+  destroy(): void
+}
+
 export interface NativeBackend {
   available(): boolean
   abiVersion(): number
@@ -65,6 +118,8 @@ export interface NativeBackend {
   scanGrep(input: NativeGrepInput): NativeGrepMatch[]
   skillScan(root: string): string[]
   createFileIndex(): NativeFileIndex
+  openModelsFile(filePath: string): NativeModelsStore
+  openModelsJson(json: string): NativeModelsStore
   countPatch(patch: string): { readonly additions: number; readonly deletions: number }
   alignLines(before: readonly string[], after: readonly string[]): Array<number | undefined>
   memoryTrim(): boolean
