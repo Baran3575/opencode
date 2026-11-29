@@ -5,23 +5,24 @@ import { fileURLToPath } from "node:url"
 import {
   NativeError,
   STATUS_OK,
-  type NativeBackend,
-  type NativeProcessMemoryInfo,
   type NativeAstCodebaseScan,
   type NativeAstParseResult,
   type NativeAstQueryMatch,
+  type NativeBackend,
   type NativeFileIndex,
-  type NativeIndexStats,
-  type NativeSearchHit,
   type NativeFindInput,
   type NativeGrepInput,
   type NativeGrepMatch,
+  type NativeIndexStats,
   type NativeModelsProviderRoutes,
   type NativeModelsProviderSummary,
   type NativeModelsRawEntry,
   type NativeModelsRawProvider,
   type NativeModelsStore,
   type NativeModelsStoreStats,
+  type NativeProcessMemoryInfo,
+  type NativeSearchHit,
+  type NativeShellScanResult,
 } from "./index.js"
 
 const encoder = new TextEncoder()
@@ -51,8 +52,6 @@ function loadSymbols() {
       opencode_buf_free: { args: [FFIType.u64, FFIType.u64, FFIType.u64], returns: FFIType.void },
       opencode_memory_trim: { args: [], returns: FFIType.u8 },
       opencode_process_memory_info: { args: [FFIType.ptr], returns: FFIType.u32 },
-      opencode_diff_count_patch: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
-      opencode_diff_align_lines: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
       opencode_scan_find: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
       opencode_scan_grep: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
       opencode_skill_scan: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
@@ -64,11 +63,6 @@ function loadSymbols() {
         args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.u32, FFIType.ptr],
         returns: FFIType.u32,
       },
-      opencode_index_search: {
-        args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.i32, FFIType.u64, FFIType.ptr],
-        returns: FFIType.u32,
-      },
-      opencode_index_stats: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
       opencode_models_open_file: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
       opencode_models_open_json: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
       opencode_models_close: { args: [FFIType.u64], returns: FFIType.void },
@@ -85,6 +79,15 @@ function loadSymbols() {
         args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
         returns: FFIType.u32,
       },
+      opencode_index_search: {
+        args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.i32, FFIType.u64, FFIType.ptr],
+        returns: FFIType.u32,
+      },
+      opencode_index_stats: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
+      opencode_shell_scan: {
+        args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
+        returns: FFIType.u32,
+      },
       opencode_ast_parse: {
         args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
         returns: FFIType.u32,
@@ -97,6 +100,8 @@ function loadSymbols() {
         args: [FFIType.ptr, FFIType.u64, FFIType.u64, FFIType.u8, FFIType.ptr],
         returns: FFIType.u32,
       },
+      opencode_diff_count_patch: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
+      opencode_diff_align_lines: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
     }).symbols
   } catch {
     return undefined
@@ -157,6 +162,7 @@ function requireSymbols(): Symbols {
 export const native: NativeBackend = {
   available: () => process.env.OPENCODE_DISABLE_NATIVE !== "1" && getSymbols() !== undefined,
   abiVersion: () => requireSymbols().opencode_native_abi_version(),
+
   scanFind: (input: NativeFindInput) => {
     const s = requireSymbols()
     const arg = encodeArg(JSON.stringify(input))
@@ -174,6 +180,7 @@ export const native: NativeBackend = {
     const arg = encodeArg(root)
     return callOutJson<string[]>(s, (out) => s.opencode_skill_scan(arg.address, arg.len, out))
   },
+
   createFileIndex: (): NativeFileIndex => {
     const s = requireSymbols()
     let handle: bigint | null = s.opencode_index_create()
@@ -215,6 +222,7 @@ export const native: NativeBackend = {
       },
     }
   },
+
   openModelsFile: (filePath) => {
     const s = requireSymbols()
     const arg = encodeArg(filePath)
@@ -232,6 +240,16 @@ export const native: NativeBackend = {
     )
     return wrapModelsStore(s, opened)
   },
+
+  shellScan: (input, dialect) => {
+    const s = requireSymbols()
+    const a = encodeArg(input)
+    const d = encodeArg(dialect)
+    return callOutJson<NativeShellScanResult>(s, (out) =>
+      s.opencode_shell_scan(a.address, a.len, d.address, d.len, out),
+    )
+  },
+
   astParse: (lang, source) => {
     const s = requireSymbols()
     const l = encodeArg(lang)
@@ -258,6 +276,7 @@ export const native: NativeBackend = {
       s.opencode_ast_scan_dir(c.address, c.len, maxFiles, includeSymbols ? 1 : 0, out),
     )
   },
+
   countPatch: (patch) => {
     const s = requireSymbols()
     const p = encodeArg(patch)

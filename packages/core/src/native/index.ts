@@ -44,6 +44,21 @@ export interface NativeIndexStats {
   readonly metadata_bytes: number
 }
 
+export interface NativeShellCommand {
+  readonly resource: string
+  readonly words: string[]
+  readonly rawWords: string[]
+  readonly wordEnds?: number[]
+  readonly statementHead?: true
+  readonly declaration?: true
+  readonly redirectWordCount?: number
+  readonly redirectPrefixEnd?: number
+}
+
+export type NativeShellScanResult =
+  | { readonly kind: "scanned"; readonly commands: NativeShellCommand[] }
+  | { readonly kind: "opaque"; readonly reason: string }
+
 export interface NativeAstSymbol {
   readonly kind: string
   readonly name: string
@@ -164,6 +179,7 @@ export interface NativeBackend {
   createFileIndex(): NativeFileIndex
   openModelsFile(filePath: string): NativeModelsStore
   openModelsJson(json: string): NativeModelsStore
+  shellScan(input: string, dialect: "posix" | "bash" | "zsh" | "pwsh"): NativeShellScanResult
   astParse(lang: string, source: string): NativeAstParseResult
   astQuery(lang: string, source: string, query: string, limit?: number): NativeAstQueryMatch[]
   astScanDir(cwd: string, maxFiles?: number, includeSymbols?: boolean): NativeAstCodebaseScan

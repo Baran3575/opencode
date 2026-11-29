@@ -4,27 +4,27 @@ pub mod ffi;
 pub mod file_index;
 pub mod models_store;
 pub mod scanner;
+pub mod shell_scan;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use ffi::{FfiBuf, memory_trim, read_str};
-
-use scanner::{FindFilesInput, GrepInput, find_files, grep_files, skill_scan};
 use file_index::FileIndex;
 use models_store::{ModelsStore, OpenError};
-use scanner::{STATUS_ERROR, STATUS_OK};
+use scanner::{FindFilesInput, GrepInput, STATUS_ERROR, STATUS_OK, find_files, grep_files, skill_scan};
+use shell_scan::Dialect;
 
 static NEXT_INDEX_ID: AtomicU64 = AtomicU64::new(1);
 static INDEX_TABLE: LazyLock<Mutex<HashMap<u64, Arc<FileIndex>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+static NEXT_MODELS_ID: AtomicU64 = AtomicU64::new(1);
+static MODELS_TABLE: LazyLock<Mutex<HashMap<u64, Arc<ModelsStore>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
 fn get_index(id: u64) -> Option<Arc<FileIndex>> {
     INDEX_TABLE.lock().ok()?.get(&id).cloned()
 }
-
-static NEXT_MODELS_ID: AtomicU64 = AtomicU64::new(1);
-static MODELS_TABLE: LazyLock<Mutex<HashMap<u64, Arc<ModelsStore>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn get_models_store(id: u64) -> Option<Arc<ModelsStore>> {
     MODELS_TABLE.lock().ok()?.get(&id).cloned()
@@ -241,6 +241,109 @@ pub unsafe extern "C" fn opencode_index_stats(id: u64, out: *mut FfiBuf) -> u32 
     unsafe { FfiBuf::write_json(out, &stats, STATUS_OK) }
 }
 
+// ============================================================================
+// AST & Parsing (Shell AST + Tree-sitter Codebase AST + Diff/Patch)
+// ============================================================================
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_shell_scan(
+    input_ptr: *const u8,
+    input_len: usize,
+    dialect_ptr: *const u8,
+    dialect_len: usize,
+    out: *mut FfiBuf,
+) -> u32 {
+    let input = match unsafe { read_str(input_ptr, input_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    let dialect_str = match unsafe { read_str(dialect_ptr, dialect_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    let res = if dialect_str == "pwsh" || dialect_str == "powershell" {
+        shell_scan::scan_powershell(input)
+    } else {
+        shell_scan::scan(input, Dialect::parse(dialect_str))
+    };
+    unsafe { FfiBuf::write_json(out, &res, STATUS_OK) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_ast_parse(
+    lang_ptr: *const u8,
+    lang_len: usize,
+    src_ptr: *const u8,
+    src_len: usize,
+    out: *mut FfiBuf,
+) -> u32 {
+    let lang_str = match unsafe { read_str(lang_ptr, lang_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    let src = match unsafe { read_str(src_ptr, src_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    let Some(lang) = ast::AstLang::from_name(lang_str) else {
+        return unsafe { FfiBuf::write_string(out, format!("unsupported language: {lang_str}"), STATUS_ERROR) };
+    };
+    match ast::parse_source(lang, src) {
+        Ok(res) => unsafe { FfiBuf::write_json(out, &res, STATUS_OK) },
+        Err(e) => unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_ast_query(
+    lang_ptr: *const u8,
+    lang_len: usize,
+    src_ptr: *const u8,
+    src_len: usize,
+    query_ptr: *const u8,
+    query_len: usize,
+    limit: usize,
+    out: *mut FfiBuf,
+) -> u32 {
+    let lang_str = match unsafe { read_str(lang_ptr, lang_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    let src = match unsafe { read_str(src_ptr, src_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    let query = match unsafe { read_str(query_ptr, query_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    let Some(lang) = ast::AstLang::from_name(lang_str) else {
+        return unsafe { FfiBuf::write_string(out, format!("unsupported language: {lang_str}"), STATUS_ERROR) };
+    };
+    match ast::query_source(lang, src, query, "", limit) {
+        Ok(res) => unsafe { FfiBuf::write_json(out, &res, STATUS_OK) },
+        Err(e) => unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_ast_scan_dir(
+    cwd_ptr: *const u8,
+    cwd_len: usize,
+    max_files: usize,
+    include_symbols: u8,
+    out: *mut FfiBuf,
+) -> u32 {
+    let cwd = match unsafe { read_str(cwd_ptr, cwd_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    match ast::scan_codebase_ast(cwd, max_files, include_symbols != 0) {
+        Ok(res) => unsafe { FfiBuf::write_json(out, &res, STATUS_OK) },
+        Err(e) => unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn opencode_diff_count_patch(
     patch_ptr: *const u8,
@@ -418,80 +521,5 @@ pub unsafe extern "C" fn opencode_models_get_provider_routes(
     match store.get_provider_routes_json(provider_id) {
         Some(bytes) => unsafe { FfiBuf::write_vec(out, bytes, STATUS_OK) },
         None => unsafe { FfiBuf::write_vec(out, b"null".to_vec(), STATUS_OK) },
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn opencode_ast_parse(
-    lang_ptr: *const u8,
-    lang_len: usize,
-    src_ptr: *const u8,
-    src_len: usize,
-    out: *mut FfiBuf,
-) -> u32 {
-    let lang_str = match unsafe { read_str(lang_ptr, lang_len) } {
-        Ok(s) => s,
-        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
-    };
-    let src = match unsafe { read_str(src_ptr, src_len) } {
-        Ok(s) => s,
-        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
-    };
-    let Some(lang) = ast::AstLang::from_name(lang_str) else {
-        return unsafe { FfiBuf::write_string(out, format!("unsupported language: {lang_str}"), STATUS_ERROR) };
-    };
-    match ast::parse_source(lang, src) {
-        Ok(res) => unsafe { FfiBuf::write_json(out, &res, STATUS_OK) },
-        Err(e) => unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn opencode_ast_query(
-    lang_ptr: *const u8,
-    lang_len: usize,
-    src_ptr: *const u8,
-    src_len: usize,
-    query_ptr: *const u8,
-    query_len: usize,
-    limit: usize,
-    out: *mut FfiBuf,
-) -> u32 {
-    let lang_str = match unsafe { read_str(lang_ptr, lang_len) } {
-        Ok(s) => s,
-        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
-    };
-    let src = match unsafe { read_str(src_ptr, src_len) } {
-        Ok(s) => s,
-        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
-    };
-    let query = match unsafe { read_str(query_ptr, query_len) } {
-        Ok(s) => s,
-        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
-    };
-    let Some(lang) = ast::AstLang::from_name(lang_str) else {
-        return unsafe { FfiBuf::write_string(out, format!("unsupported language: {lang_str}"), STATUS_ERROR) };
-    };
-    match ast::query_source(lang, src, query, "", limit) {
-        Ok(res) => unsafe { FfiBuf::write_json(out, &res, STATUS_OK) },
-        Err(e) => unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn opencode_ast_scan_dir(
-    cwd_ptr: *const u8,
-    cwd_len: usize,
-    max_files: usize,
-    include_symbols: u8,
-    out: *mut FfiBuf,
-) -> u32 {
-    let cwd = match unsafe { read_str(cwd_ptr, cwd_len) } {
-        Ok(s) => s,
-        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
-    };
-    match ast::scan_codebase_ast(cwd, max_files, include_symbols != 0) {
-        Ok(res) => unsafe { FfiBuf::write_json(out, &res, STATUS_OK) },
-        Err(e) => unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
     }
 }

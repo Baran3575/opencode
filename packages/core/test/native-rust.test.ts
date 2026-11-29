@@ -8,12 +8,13 @@ import { CodeAst } from "@opencode/core/ast/index"
 import { Environment } from "@opencode/core/environment/index"
 import { FileSystemSearch } from "@opencode/core/filesystem/search"
 import { Location } from "@opencode/core/location"
+import { ModelsDev } from "@opencode/core/models-dev"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
+import { ShellScan } from "@opencode/core/shell/scan"
+import { VcsPatch } from "@opencode/core/vcs/patch"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { location } from "./fixture/location"
 import { tmpdir } from "./fixture/tmpdir"
-import { ModelsDev } from "@opencode/core/models-dev"
-import { VcsPatch } from "@opencode/core/vcs/patch"
 
 describe("Rust native optimization layer", () => {
   test("native shared library loads and reports ABI version 1", () => {
@@ -149,5 +150,13 @@ describe("Rust native optimization layer", () => {
     const patch = `--- a/file.ts\n+++ b/file.ts\n@@ -1,200 +1,200 @@\n${hunk}`
     expect(patch.length).toBeGreaterThan(4096)
     expect(VcsPatch.countPatch(patch)).toEqual({ additions: 200, deletions: 200 })
+  })
+
+  test("ShellScan Rust matches edge-case commands identically", () => {
+    const res = ShellScan.scan('FOO=bar git status && echo "$(pwd)"', "bash")
+    expect(res.kind).toBe("scanned")
+    if (res.kind === "scanned") {
+      expect(res.commands.map((c) => c.words[0])).toEqual(["git", "echo", "pwd"])
+    }
   })
 })

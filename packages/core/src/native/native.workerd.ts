@@ -13,6 +13,7 @@ export const native: NativeBackend = {
   createFileIndex: fail,
   openModelsFile: fail,
   openModelsJson: fail,
+  shellScan: fail,
   astParse: fail,
   astQuery: fail,
   astScanDir: fail,
