@@ -44,6 +44,50 @@ export interface NativeIndexStats {
   readonly metadata_bytes: number
 }
 
+export interface NativeAstSymbol {
+  readonly kind: string
+  readonly name: string
+  readonly start_line: number
+  readonly end_line: number
+  readonly start_col: number
+  readonly end_col: number
+}
+
+export interface NativeAstParseResult {
+  readonly language: string
+  readonly node_count: number
+  readonly error_count: number
+  readonly symbols: NativeAstSymbol[]
+  readonly imports: string[]
+}
+
+export interface NativeAstFileSummary {
+  readonly path: string
+  readonly language: string
+  readonly bytes: number
+  readonly lines: number
+  readonly node_count: number
+  readonly error_count: number
+  readonly symbols: NativeAstSymbol[]
+}
+
+export interface NativeAstCodebaseScan {
+  readonly files_parsed: number
+  readonly total_bytes: number
+  readonly total_lines: number
+  readonly total_nodes: number
+  readonly total_symbols: number
+  readonly files: NativeAstFileSummary[]
+}
+
+export interface NativeAstQueryMatch {
+  readonly path: string
+  readonly capture: string
+  readonly start_line: number
+  readonly end_line: number
+  readonly text: string
+}
+
 export interface NativeProcessMemoryInfo {
   readonly rss_bytes: number
   readonly peak_rss_bytes: number
@@ -120,6 +164,9 @@ export interface NativeBackend {
   createFileIndex(): NativeFileIndex
   openModelsFile(filePath: string): NativeModelsStore
   openModelsJson(json: string): NativeModelsStore
+  astParse(lang: string, source: string): NativeAstParseResult
+  astQuery(lang: string, source: string, query: string, limit?: number): NativeAstQueryMatch[]
+  astScanDir(cwd: string, maxFiles?: number, includeSymbols?: boolean): NativeAstCodebaseScan
   countPatch(patch: string): { readonly additions: number; readonly deletions: number }
   alignLines(before: readonly string[], after: readonly string[]): Array<number | undefined>
   memoryTrim(): boolean

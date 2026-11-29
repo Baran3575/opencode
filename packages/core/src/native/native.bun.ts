@@ -7,6 +7,9 @@ import {
   STATUS_OK,
   type NativeBackend,
   type NativeProcessMemoryInfo,
+  type NativeAstCodebaseScan,
+  type NativeAstParseResult,
+  type NativeAstQueryMatch,
   type NativeFileIndex,
   type NativeIndexStats,
   type NativeSearchHit,
@@ -80,6 +83,18 @@ function loadSymbols() {
       },
       opencode_models_get_provider_routes: {
         args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
+        returns: FFIType.u32,
+      },
+      opencode_ast_parse: {
+        args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
+        returns: FFIType.u32,
+      },
+      opencode_ast_query: {
+        args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.u64, FFIType.ptr],
+        returns: FFIType.u32,
+      },
+      opencode_ast_scan_dir: {
+        args: [FFIType.ptr, FFIType.u64, FFIType.u64, FFIType.u8, FFIType.ptr],
         returns: FFIType.u32,
       },
     }).symbols
@@ -216,6 +231,32 @@ export const native: NativeBackend = {
       s.opencode_models_open_json(arg.address, arg.len, out),
     )
     return wrapModelsStore(s, opened)
+  },
+  astParse: (lang, source) => {
+    const s = requireSymbols()
+    const l = encodeArg(lang)
+    const src = encodeArg(source)
+    return callOutJson<NativeAstParseResult>(s, (out) =>
+      s.opencode_ast_parse(l.address, l.len, src.address, src.len, out),
+    )
+  },
+
+  astQuery: (lang, source, query, limit = 200) => {
+    const s = requireSymbols()
+    const l = encodeArg(lang)
+    const src = encodeArg(source)
+    const q = encodeArg(query)
+    return callOutJson<NativeAstQueryMatch[]>(s, (out) =>
+      s.opencode_ast_query(l.address, l.len, src.address, src.len, q.address, q.len, limit, out),
+    )
+  },
+
+  astScanDir: (cwd, maxFiles = 10_000, includeSymbols = true) => {
+    const s = requireSymbols()
+    const c = encodeArg(cwd)
+    return callOutJson<NativeAstCodebaseScan>(s, (out) =>
+      s.opencode_ast_scan_dir(c.address, c.len, maxFiles, includeSymbols ? 1 : 0, out),
+    )
   },
   countPatch: (patch) => {
     const s = requireSymbols()

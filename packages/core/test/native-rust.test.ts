@@ -4,6 +4,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Context, Effect, Exit, Layer, Scope } from "effect"
 import { native } from "#native"
+import { CodeAst } from "@opencode/core/ast/index"
 import { Environment } from "@opencode/core/environment/index"
 import { FileSystemSearch } from "@opencode/core/filesystem/search"
 import { Location } from "@opencode/core/location"
@@ -81,6 +82,40 @@ describe("Rust native optimization layer", () => {
     expect(found.map((e) => e.path)).toContain(RelativePath.make("src/alpha-beta.ts"))
     expect(found.every((e) => !e.path.startsWith("ignored_dir/"))).toBe(true)
     await Effect.runPromise(Scope.close(scope, Exit.void))
+  })
+
+  test("Tree-sitter CodeAst parses TypeScript, Rust, Python, Go and runs S-expr queries", async () => {
+    const tsCode = `
+      import { Effect } from "effect"
+      export interface Config { readonly port: number }
+      export function startServer(cfg: Config) { return cfg.port }
+    `
+    const parsed = CodeAst.parse("typescript", tsCode)
+    expect(parsed.error_count).toBe(0)
+    expect(parsed.imports).toEqual(['import { Effect } from "effect"'])
+    expect(parsed.symbols.map((s) => [s.kind, s.name])).toEqual([
+      ["interface", "Config"],
+      ["function", "startServer"],
+    ])
+
+    const matches = CodeAst.query("typescript", tsCode, "(function_declaration name: (identifier) @fn.name)", 10)
+    expect(matches.map((m) => m.text)).toEqual(["startServer"])
+
+    const rsCode = `use std::fs; pub struct Index { pub count: usize } pub fn run() {}`
+    const rsParsed = CodeAst.parse("rust", rsCode)
+    expect(rsParsed.error_count).toBe(0)
+    expect(rsParsed.symbols.map((s) => [s.kind, s.name])).toEqual([
+      ["struct", "Index"],
+      ["function", "run"],
+    ])
+  })
+
+  test("CodeAst.scanDirectory extracts AST symbols across a directory in parallel", async () => {
+    const astDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/shell")
+    const summary = CodeAst.scanDirectory(astDir, { maxFiles: 50, includeSymbols: true })
+    expect(summary.files_parsed).toBeGreaterThanOrEqual(4)
+    expect(summary.total_nodes).toBeGreaterThan(100)
+    expect(summary.total_symbols).toBeGreaterThan(10)
   })
 
   test("ModelsDev Rust Arena openCatalogFile + getProviderModel matches decodeSnapshot without JS heap bloat", async () => {

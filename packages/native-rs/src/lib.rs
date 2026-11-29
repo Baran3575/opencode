@@ -1,3 +1,4 @@
+pub mod ast;
 pub mod diff_ops;
 pub mod ffi;
 pub mod file_index;
@@ -417,5 +418,80 @@ pub unsafe extern "C" fn opencode_models_get_provider_routes(
     match store.get_provider_routes_json(provider_id) {
         Some(bytes) => unsafe { FfiBuf::write_vec(out, bytes, STATUS_OK) },
         None => unsafe { FfiBuf::write_vec(out, b"null".to_vec(), STATUS_OK) },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_ast_parse(
+    lang_ptr: *const u8,
+    lang_len: usize,
+    src_ptr: *const u8,
+    src_len: usize,
+    out: *mut FfiBuf,
+) -> u32 {
+    let lang_str = match unsafe { read_str(lang_ptr, lang_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    let src = match unsafe { read_str(src_ptr, src_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    let Some(lang) = ast::AstLang::from_name(lang_str) else {
+        return unsafe { FfiBuf::write_string(out, format!("unsupported language: {lang_str}"), STATUS_ERROR) };
+    };
+    match ast::parse_source(lang, src) {
+        Ok(res) => unsafe { FfiBuf::write_json(out, &res, STATUS_OK) },
+        Err(e) => unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_ast_query(
+    lang_ptr: *const u8,
+    lang_len: usize,
+    src_ptr: *const u8,
+    src_len: usize,
+    query_ptr: *const u8,
+    query_len: usize,
+    limit: usize,
+    out: *mut FfiBuf,
+) -> u32 {
+    let lang_str = match unsafe { read_str(lang_ptr, lang_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    let src = match unsafe { read_str(src_ptr, src_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    let query = match unsafe { read_str(query_ptr, query_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    let Some(lang) = ast::AstLang::from_name(lang_str) else {
+        return unsafe { FfiBuf::write_string(out, format!("unsupported language: {lang_str}"), STATUS_ERROR) };
+    };
+    match ast::query_source(lang, src, query, "", limit) {
+        Ok(res) => unsafe { FfiBuf::write_json(out, &res, STATUS_OK) },
+        Err(e) => unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_ast_scan_dir(
+    cwd_ptr: *const u8,
+    cwd_len: usize,
+    max_files: usize,
+    include_symbols: u8,
+    out: *mut FfiBuf,
+) -> u32 {
+    let cwd = match unsafe { read_str(cwd_ptr, cwd_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    match ast::scan_codebase_ast(cwd, max_files, include_symbols != 0) {
+        Ok(res) => unsafe { FfiBuf::write_json(out, &res, STATUS_OK) },
+        Err(e) => unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
     }
 }
